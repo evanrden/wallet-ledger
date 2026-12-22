@@ -112,6 +112,9 @@ func run(log *slog.Logger) error {
 
 	select {
 	case err := <-serveErr:
+		// Couldn't serve (port taken, say): stop the worker cleanly before exiting.
+		stop()
+		<-workerDone
 		return err
 	case <-ctx.Done():
 	}

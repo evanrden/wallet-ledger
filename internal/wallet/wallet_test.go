@@ -4,7 +4,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -63,6 +65,7 @@ func TestCreateWalletRefusesBadBodies(t *testing.T) {
 		{"missing name", `{}`, 400, "name is required"},
 		{"blank name", `{"name": "   "}`, 400, "must not be blank"},
 		{"name too long", fmt.Sprintf(`{"name": %q}`, strings.Repeat("a", 101)), 400, "at most 100"},
+		{"name with a line break", `{"name": "Budi\nSantoso"}`, 400, "control characters"},
 		{"name is a number", `{"name": 5}`, 400, "name has the wrong type"},
 		{"unknown field", `{"name": "a", "balance": 999999}`, 400, "unknown field"},
 		{"not json", `name=a`, 400, "not valid JSON"},
@@ -372,6 +375,34 @@ func TestAuditFindsProblems(t *testing.T) {
 	}
 	if report.OK {
 		t.Error("audit should not be OK")
+	}
+}
+
+func TestDatabaseDownGives503NotA500(t *testing.T) {
+	// A pool pointing at a port where nothing listens: every query fails to connect.
+	port, err := freePort()
+	if err != nil {
+		t.Fatal(err)
+	}
+	pool, err := db.Open(context.Background(),
+		fmt.Sprintf("postgres://postgres:postgres@127.0.0.1:%d/wallet?sslmode=disable&connect_timeout=2", port))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pool.Close()
+	logs := &syncBuffer{}
+	svc := &Service{pool: pool, limits: DefaultLimits, bankID: 1,
+		log: slog.New(slog.NewTextHandler(logs, &slog.HandlerOptions{Level: slog.LevelWarn}))}
+	h := svc.Routes()
+	for _, path := range []string{"/wallets/1", "/audit", "/health"} {
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, httptest.NewRequest("GET", path, nil))
+		if rec.Code != http.StatusServiceUnavailable {
+			t.Errorf("%s: got %d %s, want 503", path, rec.Code, rec.Body.String())
+		}
+	}
+	if logs.String() != "" {
+		t.Errorf("an outage is not a bug; nothing should be logged as an error:\n%s", logs.String())
 	}
 }
 

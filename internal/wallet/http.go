@@ -8,7 +8,6 @@ import (
 	"io"
 	"mime"
 	"net/http"
-	"net/http/httptest"
 	"regexp"
 	"strconv"
 	"time"
@@ -49,18 +48,30 @@ func problemsForUnmatched(mux *http.ServeMux) http.Handler {
 			mux.ServeHTTP(w, r)
 			return
 		}
-		rec := httptest.NewRecorder()
+		// Let the mux decide between 404 and 405 (and the Allow header) on a
+		// throwaway writer, then answer in our own format.
+		rec := &statusRecorder{header: http.Header{}}
 		mux.ServeHTTP(rec, r)
-		if allow := rec.Header().Get("Allow"); allow != "" {
+		if allow := rec.header.Get("Allow"); allow != "" {
 			w.Header().Set("Allow", allow)
 		}
 		detail := "no such endpoint"
-		if rec.Code == http.StatusMethodNotAllowed {
+		if rec.status == http.StatusMethodNotAllowed {
 			detail = fmt.Sprintf("%s is not allowed here", r.Method)
 		}
-		writeProblem(w, rec.Code, detail)
+		writeProblem(w, rec.status, detail)
 	})
 }
+
+// statusRecorder keeps only the status and headers a handler writes.
+type statusRecorder struct {
+	header http.Header
+	status int
+}
+
+func (s *statusRecorder) Header() http.Header         { return s.header }
+func (s *statusRecorder) Write(b []byte) (int, error) { return len(b), nil }
+func (s *statusRecorder) WriteHeader(code int)        { s.status = code }
 
 func (s *Service) handleCreateWallet(w http.ResponseWriter, r *http.Request) {
 	var body struct {

@@ -47,6 +47,8 @@ func (s *Service) Transfer(ctx context.Context, req TransferRequest, key string)
 		return res, false, &InputError{"amount must be a whole number of rupiah, at least 1"}
 	case utf8.RuneCountInString(req.Note) > 140:
 		return res, false, &InputError{"note must be at most 140 characters"}
+	case hasControlChars(req.Note):
+		return res, false, &InputError{"note must not contain control characters such as line breaks"}
 	case req.Amount > s.limits.MaxTransfer:
 		return res, false, &RuleError{fmt.Sprintf("a single transfer can be at most Rp %d", s.limits.MaxTransfer)}
 	}

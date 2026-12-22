@@ -127,6 +127,7 @@ func TestTransferRefusals(t *testing.T) {
 		{"not enough money", newKey(), body(ani, cici, 100_001), 422, "has Rp 100000, not enough"},
 		{"over the transfer limit", newKey(), body(budi, cici, 500_001), 422, "at most Rp 500000"},
 		{"receiver would go over the balance limit", newKey(), body(ani, budi, 20_000), 422, "can't take this amount"},
+		{"note with a line break", newKey(), map[string]any{"from_wallet_id": ani, "to_wallet_id": cici, "amount": 1, "note": "a\nb"}, 400, "control characters"},
 		{"note too long", newKey(), map[string]any{"from_wallet_id": ani, "to_wallet_id": cici, "amount": 1, "note": strings.Repeat("x", 141)}, 400, "140"},
 		{"amount as text", newKey(), body(ani, cici, "1000"), 400, "whole number"},
 	}

@@ -10,6 +10,7 @@ import (
 	"log/slog"
 	"strings"
 	"time"
+	"unicode"
 	"unicode/utf8"
 
 	"github.com/jackc/pgx/v5"
@@ -80,11 +81,25 @@ func (s *Service) CreateWallet(ctx context.Context, name string) (Wallet, error)
 	if utf8.RuneCountInString(name) > 100 {
 		return Wallet{}, &InputError{"name must be at most 100 characters"}
 	}
+	if hasControlChars(name) {
+		return Wallet{}, &InputError{"name must not contain control characters such as line breaks"}
+	}
 	w := Wallet{Name: name}
 	err := s.pool.QueryRow(ctx,
 		`INSERT INTO accounts (kind, name, balance) VALUES ('user', $1, 0)
 		 RETURNING id, balance, created_at`, name).Scan(&w.ID, &w.Balance, &w.CreatedAt)
 	return w, err
+}
+
+// hasControlChars catches invisible characters (line breaks, tabs, NUL) that
+// have no business in a name or note and can break logs and notifications.
+func hasControlChars(s string) bool {
+	for _, r := range s {
+		if unicode.IsControl(r) {
+			return true
+		}
+	}
+	return false
 }
 
 // GetWallet returns a user wallet. System accounts are not wallets: asking for
