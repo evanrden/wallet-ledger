@@ -25,14 +25,18 @@ func Open(ctx context.Context, url string) (*pgxpool.Pool, error) {
 		cfg.MaxConns = 10
 	}
 	cfg.ConnConfig.RuntimeParams["lock_timeout"] = "5s"
+	// Always talk UTF-8. Left to the server, a WIN1252 database also picks
+	// WIN1252 here, and text is then stored as unconverted bytes.
+	cfg.ConnConfig.RuntimeParams["client_encoding"] = "UTF8"
 	cfg.ConnConfig.RuntimeParams["application_name"] = "wallet-ledger"
 	return pgxpool.NewWithConfig(ctx, cfg)
 }
 
 // CheckUTF8 refuses a database that isn't UTF-8. Names and notes can hold any
-// language or emoji; a database created with a legacy encoding (on Windows,
-// initdb defaults to WIN1252) would turn "makan siang 🍜" into a 500 error on the
-// first request, so stop at start-up instead with a clear message.
+// language or emoji. On Windows, initdb defaults to WIN1252; there, a 40-character
+// Chinese name counts as 120 characters against the 100-character limit (a 500
+// error), and text functions like upper() give wrong answers. Stop at start-up
+// with a clear message instead.
 func CheckUTF8(ctx context.Context, pool *pgxpool.Pool) error {
 	var enc string
 	if err := pool.QueryRow(ctx, "SHOW server_encoding").Scan(&enc); err != nil {

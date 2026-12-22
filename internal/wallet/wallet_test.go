@@ -418,6 +418,17 @@ func TestAnyLanguageAndEmojiWork(t *testing.T) {
 	if got.body["name"] != "王小明 / محمد" {
 		t.Errorf("name came back as %v", got.body["name"])
 	}
+	// Limits count characters, not bytes: 100 Chinese characters (300 bytes) is
+	// a valid name, and a 140-emoji note (560 bytes) is a valid note.
+	long := strings.Repeat("王", 100)
+	res = api.do("POST", "/wallets", map[string]any{"name": long})
+	if res.status != http.StatusCreated || res.body["name"] != long {
+		t.Errorf("100-character name: %d %s", res.status, res.raw)
+	}
+	res = api.send(newKey(), map[string]any{"from_wallet_id": a, "to_wallet_id": b, "amount": 1, "note": strings.Repeat("🍜", 140)})
+	if res.status != http.StatusCreated {
+		t.Errorf("140-emoji note: %d %s", res.status, res.raw)
+	}
 }
 
 func TestServerRefusesANonUTF8Database(t *testing.T) {
