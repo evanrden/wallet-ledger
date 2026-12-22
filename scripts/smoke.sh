@@ -1,7 +1,11 @@
 #!/usr/bin/env bash
 # Runs the real server against a real PostgreSQL and a fake notification
-# service, makes a few payments over HTTP, then stops the server with Ctrl+C
-# (SIGINT) and checks it shut down cleanly. Used by CI on Linux.
+# service, makes a few payments over HTTP, then stops the server with SIGTERM
+# (what Docker and Kubernetes send) and checks it shut down cleanly. Used by CI.
+#
+# Not SIGINT: background jobs in a script start with SIGINT ignored, and a Go
+# program keeps ignoring a signal it inherited as ignored, so the server would
+# never see it.
 set -euo pipefail
 
 work=$(mktemp -d)
@@ -53,15 +57,22 @@ curl -sf $api/audit | grep -q '"ok":true'
 for _ in $(seq 1 30); do [ "$(wc -l < "$work/received.log")" -ge 3 ] && break; sleep 1; done
 test "$(wc -l < "$work/received.log")" -eq 3
 
-# Ctrl+C: the server must stop by itself, cleanly, with exit code 0.
-kill -INT $server_pid
+# stop_within: send SIGTERM and wait up to N seconds for the process to exit.
+stop_within() {
+  kill -TERM "$1"
+  for _ in $(seq 1 "$2"); do kill -0 "$1" 2>/dev/null || return 0; sleep 1; done
+  echo "process $1 did not stop within $2 s"; return 1
+}
+
+# The server must stop by itself, cleanly, with exit code 0.
+stop_within $server_pid 20
 wait $server_pid
 grep -q 'stopped cleanly' "$work/server.log"
 if grep -E 'level=(WARN|ERROR)' "$work/server.log" | grep -v NOTIFY_URL; then
   echo "unexpected warnings in the server log"; exit 1
 fi
 
-kill -INT $db_pid
+stop_within $db_pid 30
 wait $db_pid || true
 echo "smoke test passed"
 cat "$work/received.log"

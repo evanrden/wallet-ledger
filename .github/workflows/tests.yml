@@ -11,6 +11,7 @@ permissions:
 jobs:
   test:
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v7
 
@@ -34,5 +35,6 @@ jobs:
       - name: Known vulnerabilities (govulncheck)
         run: go run golang.org/x/vuln/cmd/govulncheck@v1.11.0 ./...
 
-      - name: Real server, real payments, Ctrl+C shutdown
+      - name: Real server, real payments, clean shutdown
+        timeout-minutes: 5
         run: bash scripts/smoke.sh
