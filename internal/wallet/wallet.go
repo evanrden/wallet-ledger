@@ -171,6 +171,10 @@ func (s *Service) TopUp(ctx context.Context, walletID, amount int64, key string)
 			amount, walletID).Scan(&res.Balance); err != nil {
 			return err
 		}
+		if err := enqueue(ctx, tx, walletID, res.TransactionID, "topup.received",
+			map[string]any{"amount": amount, "balance": res.Balance}); err != nil {
+			return err
+		}
 		if key != "" {
 			return saveKey(ctx, tx, "topup", key, res.TransactionID, res)
 		}

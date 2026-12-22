@@ -7,6 +7,8 @@
 //	MAX_BALANCE   most a wallet may hold, in rupiah (default 20000000)
 //	MAX_TOPUP     most a single top-up may add, in rupiah (default 10000000)
 //	MAX_TRANSFER  most a single transfer may move, in rupiah (default 10000000)
+//	NOTIFY_URL    where the worker POSTs payment notifications (optional; without
+//	              it notifications wait in the outbox until a worker is configured)
 package main
 
 import (
@@ -78,6 +80,22 @@ func run(log *slog.Logger) error {
 		return err
 	}
 
+	// The notification worker runs next to the API and stops with it.
+	workerDone := make(chan struct{})
+	if notifyURL := os.Getenv("NOTIFY_URL"); notifyURL != "" {
+		cfg := wallet.DefaultNotifierConfig
+		cfg.URL = notifyURL
+		notifier, err := wallet.NewNotifier(pool, cfg, log)
+		if err != nil {
+			return err
+		}
+		go func() { notifier.Run(ctx); close(workerDone) }()
+		log.Info("notification worker started", "url", notifyURL)
+	} else {
+		close(workerDone)
+		log.Warn("NOTIFY_URL is not set: notifications are queued but not sent")
+	}
+
 	srv := &http.Server{
 		Addr:              fmt.Sprintf(":%d", port),
 		Handler:           svc.Routes(),
@@ -101,7 +119,11 @@ func run(log *slog.Logger) error {
 	// Stop taking new requests and let the ones in progress finish (up to 10 s).
 	shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	return srv.Shutdown(shutdownCtx)
+	err = srv.Shutdown(shutdownCtx)
+	// The worker finishes the deliveries it has started (each at most 5 s).
+	<-workerDone
+	log.Info("stopped cleanly")
+	return err
 }
 
 func envInt(name string, def int64) (int64, error) {

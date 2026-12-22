@@ -24,6 +24,8 @@ func (s *Service) Routes() http.Handler {
 	mux.HandleFunc("POST /wallets/{id}/topups", s.handleTopUp)
 	mux.HandleFunc("GET /wallets/{id}/entries", s.handleEntries)
 	mux.HandleFunc("POST /transfers", s.handleTransfer)
+	mux.HandleFunc("GET /notifications", s.handleNotifications)
+	mux.HandleFunc("POST /notifications/{id}/retry", s.handleRetryNotification)
 	mux.HandleFunc("GET /audit", s.handleAudit)
 	mux.HandleFunc("GET /health", s.handleHealth)
 	return withTimeout(problemsForUnmatched(mux), 10*time.Second)
@@ -181,6 +183,42 @@ func (s *Service) handleEntries(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"wallet_id": id, "entries": entries})
 }
 
+func (s *Service) handleNotifications(w http.ResponseWriter, r *http.Request) {
+	status := r.URL.Query().Get("status")
+	if status == "" {
+		status = "dead"
+	}
+	limit := 50
+	if v := r.URL.Query().Get("limit"); v != "" {
+		n, err := strconv.Atoi(v)
+		if err != nil {
+			s.writeError(w, r, &InputError{"limit must be a whole number"})
+			return
+		}
+		limit = n
+	}
+	list, err := s.Notifications(r.Context(), status, limit)
+	if err != nil {
+		s.writeError(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"status": status, "notifications": list})
+}
+
+func (s *Service) handleRetryNotification(w http.ResponseWriter, r *http.Request) {
+	id, err := pathID(r)
+	if err != nil {
+		s.writeError(w, r, err)
+		return
+	}
+	n, err := s.RetryNotification(r.Context(), id)
+	if err != nil {
+		s.writeError(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, n)
+}
+
 func (s *Service) handleAudit(w http.ResponseWriter, r *http.Request) {
 	report, err := s.Audit(r.Context())
 	if err != nil {
@@ -201,13 +239,13 @@ func (s *Service) handleHealth(w http.ResponseWriter, r *http.Request) {
 }
 
 // Ids in URLs are positive whole numbers that fit in a bigint. Anything else
-// ("abc", "0", "-1", 30 digits) can't be a wallet, so it's a 404.
+// ("abc", "0", "-1", 30 digits) can't exist, so it's a 404.
 var idPattern = regexp.MustCompile(`^[1-9][0-9]{0,17}$`)
 
 func pathID(r *http.Request) (int64, error) {
 	raw := r.PathValue("id")
 	if !idPattern.MatchString(raw) {
-		return 0, fmt.Errorf("wallet %q: %w", raw, ErrNotFound)
+		return 0, fmt.Errorf("id %q: %w", raw, ErrNotFound)
 	}
 	return strconv.ParseInt(raw, 10, 64)
 }

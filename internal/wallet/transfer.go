@@ -117,8 +117,21 @@ func (s *Service) Transfer(ctx context.Context, req TransferRequest, key string)
 			req.Amount, req.From).Scan(&res.Balance); err != nil {
 			return err
 		}
-		if _, err := tx.Exec(ctx,
-			`UPDATE accounts SET balance = balance + $1 WHERE id = $2`, req.Amount, req.To); err != nil {
+		var toBalance int64
+		if err := tx.QueryRow(ctx,
+			`UPDATE accounts SET balance = balance + $1 WHERE id = $2 RETURNING balance`,
+			req.Amount, req.To).Scan(&toBalance); err != nil {
+			return err
+		}
+		// One notification for each side, each showing only that wallet's balance.
+		if err := enqueue(ctx, tx, req.From, res.TransactionID, "transfer.sent", map[string]any{
+			"amount": req.Amount, "to_wallet_id": req.To, "note": res.Note, "balance": res.Balance,
+		}); err != nil {
+			return err
+		}
+		if err := enqueue(ctx, tx, req.To, res.TransactionID, "transfer.received", map[string]any{
+			"amount": req.Amount, "from_wallet_id": req.From, "note": res.Note, "balance": toBalance,
+		}); err != nil {
 			return err
 		}
 		return saveKey(ctx, tx, "transfer", key, res.TransactionID, res)
