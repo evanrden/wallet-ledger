@@ -9,7 +9,25 @@
 set -euo pipefail
 
 work=$(mktemp -d)
-trap 'kill $(jobs -p) 2>/dev/null || true; rm -rf "$work"' EXIT
+finish() {
+  code=$?
+  if [ $code -ne 0 ]; then
+    echo "---- smoke test failed (exit $code); logs:"
+    for f in localdb.log server.log received.log; do
+      echo "---- $f"; tail -n 40 "$work/$f" 2>/dev/null || true
+    done
+  fi
+  kill $(jobs -p) 2>/dev/null || true
+  rm -rf "$work"
+}
+trap finish EXIT
+
+# wait_for: retry a command once a second for up to N seconds.
+wait_for() {
+  local seconds=$1; shift
+  for _ in $(seq 1 "$seconds"); do "$@" > /dev/null 2>&1 && return 0; sleep 1; done
+  echo "gave up after $seconds s waiting for: $*"; return 1
+}
 
 go build -o "$work/server" ./cmd/server
 go build -o "$work/localdb" ./cmd/localdb
@@ -31,12 +49,12 @@ python3 "$work/receiver.py" > "$work/received.log" &
 
 (cd "$work" && ./localdb > localdb.log 2>&1) &
 db_pid=$!
-for _ in $(seq 1 90); do (echo > /dev/tcp/127.0.0.1/5433) 2>/dev/null && break; sleep 1; done
+wait_for 120 grep -q 'PostgreSQL is running' "$work/localdb.log"
 
 DATABASE_URL="postgres://postgres:postgres@localhost:5433/wallet?sslmode=disable" \
   PORT=8080 NOTIFY_URL="http://127.0.0.1:3099/hook" "$work/server" > "$work/server.log" 2>&1 &
 server_pid=$!
-for _ in $(seq 1 30); do curl -sf http://127.0.0.1:8080/health > /dev/null && break; sleep 1; done
+wait_for 30 curl -sf http://127.0.0.1:8080/health
 
 api=http://127.0.0.1:8080
 json='Content-Type: application/json'
