@@ -6,6 +6,7 @@
 //	PORT          port to listen on (default 8080)
 //	MAX_BALANCE   most a wallet may hold, in rupiah (default 20000000)
 //	MAX_TOPUP     most a single top-up may add, in rupiah (default 10000000)
+//	MAX_TRANSFER  most a single transfer may move, in rupiah (default 10000000)
 package main
 
 import (
@@ -50,6 +51,9 @@ func run(log *slog.Logger) error {
 		return err
 	}
 	if limits.MaxTopUp, err = envInt("MAX_TOPUP", limits.MaxTopUp); err != nil {
+		return err
+	}
+	if limits.MaxTransfer, err = envInt("MAX_TRANSFER", limits.MaxTransfer); err != nil {
 		return err
 	}
 

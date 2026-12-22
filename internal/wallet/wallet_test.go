@@ -142,7 +142,7 @@ func TestTopUpWritesTwoEntriesThatAddUpToZero(t *testing.T) {
 }
 
 func TestTopUpRefusesBadAmounts(t *testing.T) {
-	api := newAPI(t, Limits{MaxBalance: 1_000_000, MaxTopUp: 500_000})
+	api := newAPI(t, Limits{MaxBalance: 1_000_000, MaxTopUp: 500_000, MaxTransfer: 500_000})
 	id := api.createWallet("Andi")
 	path := fmt.Sprintf("/wallets/%d/topups", id)
 	cases := []struct {
@@ -170,7 +170,7 @@ func TestTopUpRefusesBadAmounts(t *testing.T) {
 }
 
 func TestTopUpRespectsTheBalanceLimit(t *testing.T) {
-	api := newAPI(t, Limits{MaxBalance: 100_000, MaxTopUp: 100_000})
+	api := newAPI(t, Limits{MaxBalance: 100_000, MaxTopUp: 100_000, MaxTransfer: 100_000})
 	id := api.createWallet("Rina")
 	if res := api.topUp(id, 60_000); res.status != http.StatusCreated {
 		t.Fatalf("first top-up: %d %s", res.status, res.raw)
@@ -188,7 +188,7 @@ func TestSimultaneousTopUpsCannotPassTheBalanceLimit(t *testing.T) {
 	// 8 top-ups of Rp 3,000,000 arrive at the same moment; the limit is Rp 20,000,000,
 	// so exactly 6 may go through. Without the row lock, each would read balance 0,
 	// all 8 would pass the check, and the wallet would end at Rp 24,000,000.
-	api := newAPI(t, Limits{MaxBalance: 20_000_000, MaxTopUp: 10_000_000})
+	api := newAPI(t, Limits{MaxBalance: 20_000_000, MaxTopUp: 10_000_000, MaxTransfer: 10_000_000})
 	id := api.createWallet("Dewi")
 
 	var ok, refused, other atomic.Int32
@@ -383,7 +383,7 @@ func TestHealth(t *testing.T) {
 }
 
 func TestBadLimitsStopTheService(t *testing.T) {
-	for _, l := range []Limits{{0, 1}, {100, 0}, {100, 200}, {-1, -1}} {
+	for _, l := range []Limits{{0, 1, 1}, {100, 0, 1}, {100, 1, 0}, {100, 200, 1}, {100, 1, 200}, {-1, -1, -1}} {
 		if _, err := New(context.Background(), testPool, l, nil); err == nil {
 			t.Errorf("limits %+v should be refused", l)
 		}

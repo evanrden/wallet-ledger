@@ -133,6 +133,13 @@ type response struct {
 // do sends a request. A string body is sent as-is; anything else as JSON.
 func (a *testAPI) do(method, path string, body any) response {
 	a.t.Helper()
+	return a.request(method, path, body, nil)
+}
+
+// request is do() with extra headers. It only reads shared state, so tests can
+// call it from many goroutines at once.
+func (a *testAPI) request(method, path string, body any, headers map[string]string) response {
+	a.t.Helper()
 	var reader io.Reader
 	switch b := body.(type) {
 	case nil:
@@ -148,6 +155,9 @@ func (a *testAPI) do(method, path string, body any) response {
 	req := httptest.NewRequest(method, path, reader)
 	if body != nil {
 		req.Header.Set("Content-Type", "application/json")
+	}
+	for k, v := range headers {
+		req.Header.Set(k, v)
 	}
 	rec := httptest.NewRecorder()
 	a.handler.ServeHTTP(rec, req)
@@ -212,29 +222,35 @@ func allAtOnce(t *testing.T, lockSQL string, args []any, n int, fire func()) {
 	}
 	done := make(chan struct{})
 	go func() { fire(); close(done) }()
-
-	deadline := time.Now().Add(15 * time.Second)
-	for {
-		var waiting int
-		// Asked on the pool, not inside the gate transaction (that one sees a frozen snapshot).
-		if err := testPool.QueryRow(ctx, `SELECT count(*) FROM pg_stat_activity
-			WHERE datname = current_database() AND wait_event_type = 'Lock'`).Scan(&waiting); err != nil {
-			t.Fatal(err)
-		}
-		if waiting >= n {
-			break
-		}
-		if time.Now().After(deadline) {
-			_ = gate.Rollback(ctx)
-			<-done
-			t.Fatalf("only %d of %d requests reached the lock", waiting, n)
-		}
-		time.Sleep(20 * time.Millisecond)
+	if err := waitForLockWaiters(n); err != nil {
+		_ = gate.Rollback(ctx)
+		<-done
+		t.Fatal(err)
 	}
 	if err := gate.Rollback(ctx); err != nil {
 		t.Fatal(err)
 	}
 	<-done
+}
+
+// waitForLockWaiters waits until n sessions are queued on a lock in PostgreSQL.
+// It asks on the pool, not inside a gate transaction (that one sees a frozen snapshot).
+func waitForLockWaiters(n int) error {
+	deadline := time.Now().Add(15 * time.Second)
+	for {
+		var waiting int
+		if err := testPool.QueryRow(context.Background(), `SELECT count(*) FROM pg_stat_activity
+			WHERE datname = current_database() AND wait_event_type = 'Lock'`).Scan(&waiting); err != nil {
+			return err
+		}
+		if waiting >= n {
+			return nil
+		}
+		if time.Now().After(deadline) {
+			return fmt.Errorf("only %d of %d requests reached the lock", waiting, n)
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
 }
 
 // parallel runs fn n times at once and waits for all of them.

@@ -4,6 +4,7 @@ package wallet
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -32,12 +33,13 @@ func (e *RuleError) Error() string { return e.Msg }
 // Limits are the money rules. Indonesian e-wallets cap how much a wallet can hold;
 // here both limits are settings.
 type Limits struct {
-	MaxBalance int64 // the most a wallet may hold
-	MaxTopUp   int64 // the most a single top-up may add
+	MaxBalance  int64 // the most a wallet may hold
+	MaxTopUp    int64 // the most a single top-up may add
+	MaxTransfer int64 // the most a single transfer may move
 }
 
-// DefaultLimits: Rp 20,000,000 per wallet, Rp 10,000,000 per top-up.
-var DefaultLimits = Limits{MaxBalance: 20_000_000, MaxTopUp: 10_000_000}
+// DefaultLimits: Rp 20,000,000 per wallet, Rp 10,000,000 per top-up or transfer.
+var DefaultLimits = Limits{MaxBalance: 20_000_000, MaxTopUp: 10_000_000, MaxTransfer: 10_000_000}
 
 // Service holds the database pool and the rules.
 type Service struct {
@@ -49,8 +51,9 @@ type Service struct {
 
 // New checks the limits, finds the bank account, and returns a ready Service.
 func New(ctx context.Context, pool *pgxpool.Pool, limits Limits, log *slog.Logger) (*Service, error) {
-	if limits.MaxBalance <= 0 || limits.MaxTopUp <= 0 || limits.MaxTopUp > limits.MaxBalance {
-		return nil, fmt.Errorf("limits must be positive and a top-up can't exceed the balance limit: %+v", limits)
+	if limits.MaxBalance <= 0 || limits.MaxTopUp <= 0 || limits.MaxTransfer <= 0 ||
+		limits.MaxTopUp > limits.MaxBalance || limits.MaxTransfer > limits.MaxBalance {
+		return nil, fmt.Errorf("limits must be positive and no larger than the balance limit: %+v", limits)
 	}
 	s := &Service{pool: pool, limits: limits, log: log}
 	err := pool.QueryRow(ctx, "SELECT id FROM accounts WHERE code = 'bank'").Scan(&s.bankID)
@@ -106,17 +109,35 @@ type TopUpResult struct {
 }
 
 // TopUp adds money to a wallet from the bank account, as one transaction with
-// two entries: +amount on the wallet, -amount on the bank.
-func (s *Service) TopUp(ctx context.Context, walletID, amount int64) (TopUpResult, error) {
+// two entries: +amount on the wallet, -amount on the bank. key is optional; with
+// one, a repeated request gets the first answer back (replayed=true).
+func (s *Service) TopUp(ctx context.Context, walletID, amount int64, key string) (res TopUpResult, replayed bool, err error) {
 	if amount <= 0 {
-		return TopUpResult{}, &InputError{"amount must be a whole number of rupiah, at least 1"}
+		return res, false, &InputError{"amount must be a whole number of rupiah, at least 1"}
 	}
 	if amount > s.limits.MaxTopUp {
-		return TopUpResult{}, &RuleError{fmt.Sprintf("a single top-up can be at most Rp %d", s.limits.MaxTopUp)}
+		return res, false, &RuleError{fmt.Sprintf("a single top-up can be at most Rp %d", s.limits.MaxTopUp)}
 	}
+	if key != "" {
+		if err := checkKey(key); err != nil {
+			return res, false, err
+		}
+	}
+	hash := requestHash("topup", walletID, amount)
 
-	res := TopUpResult{WalletID: walletID, Amount: amount}
-	err := pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+	err = pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+		if key != "" {
+			saved, err := claimKey(ctx, tx, "topup", key, hash)
+			if err != nil {
+				return err
+			}
+			if saved != nil {
+				replayed = true
+				return json.Unmarshal(saved, &res)
+			}
+		}
+		res = TopUpResult{WalletID: walletID, Amount: amount}
+
 		// FOR UPDATE locks the wallet row until this transaction ends. Two top-ups
 		// on the same wallet take turns, so the second one sees the first one's
 		// balance before checking the limit.
@@ -145,20 +166,30 @@ func (s *Service) TopUp(ctx context.Context, walletID, amount int64) (TopUpResul
 			res.TransactionID, walletID, amount, s.bankID, -amount); err != nil {
 			return err
 		}
-		return tx.QueryRow(ctx,
+		if err := tx.QueryRow(ctx,
 			`UPDATE accounts SET balance = balance + $1 WHERE id = $2 RETURNING balance`,
-			amount, walletID).Scan(&res.Balance)
+			amount, walletID).Scan(&res.Balance); err != nil {
+			return err
+		}
+		if key != "" {
+			return saveKey(ctx, tx, "topup", key, res.TransactionID, res)
+		}
+		return nil
 	})
-	return res, err
+	return res, replayed, err
 }
 
 // Entry is one line of a wallet's history.
+// For a transfer, CounterpartyWalletID is the other wallet (null for top-ups,
+// whose other side is the bank).
 type Entry struct {
-	ID            int64     `json:"id"`
-	TransactionID int64     `json:"transaction_id"`
-	Kind          string    `json:"kind"`
-	Amount        int64     `json:"amount"`
-	CreatedAt     time.Time `json:"created_at"`
+	ID                   int64     `json:"id"`
+	TransactionID        int64     `json:"transaction_id"`
+	Kind                 string    `json:"kind"`
+	Amount               int64     `json:"amount"`
+	Note                 *string   `json:"note"`
+	CounterpartyWalletID *int64    `json:"counterparty_wallet_id"`
+	CreatedAt            time.Time `json:"created_at"`
 }
 
 // Entries returns a wallet's newest entries first, at most limit of them.
@@ -179,8 +210,14 @@ func (s *Service) Entries(ctx context.Context, walletID int64, limit int) ([]Ent
 				return fmt.Errorf("wallet %d: %w", walletID, ErrNotFound)
 			}
 			rows, err := tx.Query(ctx,
-				`SELECT e.id, e.transaction_id, t.kind, e.amount, e.created_at
-				 FROM entries e JOIN transactions t ON t.id = e.transaction_id
+				`SELECT e.id, e.transaction_id, t.kind, e.amount, t.note, other.account_id, e.created_at
+				 FROM entries e
+				 JOIN transactions t ON t.id = e.transaction_id
+				 LEFT JOIN LATERAL (
+				     SELECT o.account_id FROM entries o JOIN accounts a ON a.id = o.account_id
+				     WHERE o.transaction_id = e.transaction_id AND o.id <> e.id AND a.kind = 'user'
+				     LIMIT 1
+				 ) other ON true
 				 WHERE e.account_id = $1 ORDER BY e.id DESC LIMIT $2`, walletID, limit)
 			if err != nil {
 				return err

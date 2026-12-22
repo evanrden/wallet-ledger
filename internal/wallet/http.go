@@ -23,6 +23,7 @@ func (s *Service) Routes() http.Handler {
 	mux.HandleFunc("GET /wallets/{id}", s.handleGetWallet)
 	mux.HandleFunc("POST /wallets/{id}/topups", s.handleTopUp)
 	mux.HandleFunc("GET /wallets/{id}/entries", s.handleEntries)
+	mux.HandleFunc("POST /transfers", s.handleTransfer)
 	mux.HandleFunc("GET /audit", s.handleAudit)
 	mux.HandleFunc("GET /health", s.handleHealth)
 	return withTimeout(problemsForUnmatched(mux), 10*time.Second)
@@ -111,12 +112,50 @@ func (s *Service) handleTopUp(w http.ResponseWriter, r *http.Request) {
 		s.writeError(w, r, &InputError{"amount is required"})
 		return
 	}
-	res, err := s.TopUp(r.Context(), id, *body.Amount)
+	res, replayed, err := s.TopUp(r.Context(), id, *body.Amount, r.Header.Get("Idempotency-Key"))
 	if err != nil {
 		s.writeError(w, r, err)
 		return
 	}
-	writeJSON(w, http.StatusCreated, res)
+	writeCreated(w, res, replayed)
+}
+
+func (s *Service) handleTransfer(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		FromWalletID *int64  `json:"from_wallet_id"`
+		ToWalletID   *int64  `json:"to_wallet_id"`
+		Amount       *int64  `json:"amount"`
+		Note         *string `json:"note"`
+	}
+	if err := decodeJSON(w, r, &body); err != nil {
+		s.writeError(w, r, err)
+		return
+	}
+	for field, v := range map[string]*int64{"from_wallet_id": body.FromWalletID, "to_wallet_id": body.ToWalletID, "amount": body.Amount} {
+		if v == nil {
+			s.writeError(w, r, &InputError{field + " is required"})
+			return
+		}
+	}
+	req := TransferRequest{From: *body.FromWalletID, To: *body.ToWalletID, Amount: *body.Amount}
+	if body.Note != nil {
+		req.Note = *body.Note
+	}
+	res, replayed, err := s.Transfer(r.Context(), req, r.Header.Get("Idempotency-Key"))
+	if err != nil {
+		s.writeError(w, r, err)
+		return
+	}
+	writeCreated(w, res, replayed)
+}
+
+// writeCreated answers 201. A replayed answer is marked so the app can tell
+// "this is the earlier payment" from "a new payment was made".
+func writeCreated(w http.ResponseWriter, v any, replayed bool) {
+	if replayed {
+		w.Header().Set("Idempotent-Replayed", "true")
+	}
+	writeJSON(w, http.StatusCreated, v)
 }
 
 func (s *Service) handleEntries(w http.ResponseWriter, r *http.Request) {
