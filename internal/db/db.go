@@ -29,6 +29,21 @@ func Open(ctx context.Context, url string) (*pgxpool.Pool, error) {
 	return pgxpool.NewWithConfig(ctx, cfg)
 }
 
+// CheckUTF8 refuses a database that isn't UTF-8. Names and notes can hold any
+// language or emoji; a database created with a legacy encoding (on Windows,
+// initdb defaults to WIN1252) would turn "makan siang 🍜" into a 500 error on the
+// first request, so stop at start-up instead with a clear message.
+func CheckUTF8(ctx context.Context, pool *pgxpool.Pool) error {
+	var enc string
+	if err := pool.QueryRow(ctx, "SHOW server_encoding").Scan(&enc); err != nil {
+		return err
+	}
+	if enc != "UTF8" {
+		return fmt.Errorf("the database uses %s encoding; create it with ENCODING 'UTF8'", enc)
+	}
+	return nil
+}
+
 // migrationLock is the key of the PostgreSQL advisory lock that makes two
 // servers starting at the same time apply the migrations one after the other.
 const migrationLock = 721_001

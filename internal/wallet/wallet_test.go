@@ -406,6 +406,40 @@ func TestDatabaseDownGives503NotA500(t *testing.T) {
 	}
 }
 
+func TestAnyLanguageAndEmojiWork(t *testing.T) {
+	api := newAPI(t, DefaultLimits)
+	a := api.fundedWallet("Siti Nurhaliza 🌸", 50_000)
+	b := api.createWallet("王小明 / محمد")
+	res := api.send(newKey(), map[string]any{"from_wallet_id": a, "to_wallet_id": b, "amount": 1_000, "note": "makan siang 🍜"})
+	if res.status != http.StatusCreated || res.body["note"] != "makan siang 🍜" {
+		t.Fatalf("%d %s", res.status, res.raw)
+	}
+	got := api.do("GET", fmt.Sprintf("/wallets/%d", b), nil)
+	if got.body["name"] != "王小明 / محمد" {
+		t.Errorf("name came back as %v", got.body["name"])
+	}
+}
+
+func TestServerRefusesANonUTF8Database(t *testing.T) {
+	ctx := context.Background()
+	if _, err := testPool.Exec(ctx, `DROP DATABASE IF EXISTS latin_db`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := testPool.Exec(ctx,
+		`CREATE DATABASE latin_db TEMPLATE template0 ENCODING 'LATIN1' LC_COLLATE 'C' LC_CTYPE 'C'`); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _, _ = testPool.Exec(ctx, `DROP DATABASE IF EXISTS latin_db WITH (FORCE)`) })
+	pool, err := db.Open(ctx, strings.Replace(testURL, "/wallet?", "/latin_db?", 1))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pool.Close()
+	if err := db.CheckUTF8(ctx, pool); err == nil || !strings.Contains(err.Error(), "LATIN1") {
+		t.Errorf("want a clear refusal, got %v", err)
+	}
+}
+
 func TestHealth(t *testing.T) {
 	api := newAPI(t, DefaultLimits)
 	if res := api.do("GET", "/health", nil); res.status != http.StatusOK || res.body["status"] != "ok" {

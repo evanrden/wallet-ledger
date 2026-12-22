@@ -52,6 +52,8 @@ func runTests(m *testing.M) int {
 		Version(embeddedpostgres.V18).
 		Port(uint32(port)).
 		Database("wallet").
+		Encoding("UTF8").
+		Locale("C").
 		RuntimePath(filepath.Join(dir, "runtime")).
 		DataPath(filepath.Join(dir, "data")).
 		BinariesPath(filepath.Join(dir, "bin")).
@@ -75,6 +77,10 @@ func runTests(m *testing.M) int {
 		return 1
 	}
 	defer testPool.Close()
+	if err := db.CheckUTF8(ctx, testPool); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		return 1
+	}
 	if _, err := db.Migrate(ctx, testPool); err != nil {
 		fmt.Fprintln(os.Stderr, "migrating:", err)
 		return 1

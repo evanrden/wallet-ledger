@@ -28,6 +28,8 @@ func main() {
 		Version(embeddedpostgres.V18).
 		Port(port).
 		Database("wallet").
+		Encoding("UTF8").
+		Locale("C").
 		DataPath(filepath.Join(dir, "data")).
 		RuntimePath(filepath.Join(dir, "runtime")).
 		BinariesPath(filepath.Join(dir, "bin")).

@@ -69,6 +69,9 @@ func run(log *slog.Logger) error {
 	}
 	defer pool.Close()
 
+	if err := db.CheckUTF8(ctx, pool); err != nil {
+		return err
+	}
 	applied, err := db.Migrate(ctx, pool)
 	if err != nil {
 		return err
